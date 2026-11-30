@@ -184,7 +184,8 @@ pub struct Pending {
     from: Place,
     health: f32,
     due: i64,
-    /// A random start for a newcomer: no warmup, and no moving or damage calls it off.
+    /// A random start (a newcomer's join, a respawn): no warmup, no moving or damage calls it off, and it leaves
+    /// `/back` and both cooldowns as they were.
     welcome: bool,
 }
 
@@ -214,11 +215,12 @@ pub struct Teleport {
 }
 
 /// The cooldown and `/back` before a teleport, and the `/rtp` cooldown
-/// when it is one.
+/// when it is one. Each is None when the teleport left it alone (a random
+/// start), Some of what it was before otherwise.
 #[derive(Clone, Debug, PartialEq)]
 struct Undo {
-    last: Option<i64>,
-    back: Option<(Place, bool)>,
+    last: Option<Option<i64>>,
+    back: Option<Option<(Place, bool)>>,
     rtp: Option<Option<i64>>,
 }
 
@@ -478,13 +480,23 @@ impl Places {
             self.changed = true;
         }
         match t.undo.last {
-            Some(at) => self.last.insert(t.uuid, at),
-            None => self.last.remove(&t.uuid),
-        };
+            Some(Some(at)) => {
+                self.last.insert(t.uuid, at);
+            }
+            Some(None) => {
+                self.last.remove(&t.uuid);
+            }
+            None => {}
+        }
         match &t.undo.back {
-            Some(b) => self.back.insert(t.uuid, b.clone()),
-            None => self.back.remove(&t.uuid),
-        };
+            Some(Some(b)) => {
+                self.back.insert(t.uuid, b.clone());
+            }
+            Some(None) => {
+                self.back.remove(&t.uuid);
+            }
+            None => {}
+        }
     }
 
     /// Whole seconds left before the player's next teleport, if any.
@@ -540,8 +552,8 @@ impl Places {
         self.rtp_start(me, now, false)
     }
 
-    /// Draws the chunks to try and starts `/rtp`'s search; `welcome` makes it a newcomer's start (no warmup, no
-    /// cooldown, nothing calls it off).
+    /// Draws the chunks to try and starts `/rtp`'s search; `welcome` makes it a random start (no warmup, nothing
+    /// calls it off, and it leaves `/back` and the cooldowns alone).
     fn rtp_start(&mut self, me: &Body, now: i64, welcome: bool) -> Vec<Out> {
         let centre = match &self.data.spawn {
             Some(s) if s.dimension == OVERWORLD => (s.x, s.z),
@@ -596,6 +608,13 @@ impl Places {
         if !self.data.spawn_set.contains(&key) {
             self.welcome_queue.push(uuid);
         }
+    }
+
+    /// A player died at `at` (the game's death hook): `/back` goes there. The once-a-second tick sees deaths
+    /// too, but a respawn can come before it does, and the respawn's random start must not lose the spot.
+    pub fn died(&mut self, uuid: u128, at: Place) {
+        self.dead.insert(uuid);
+        self.back.insert(uuid, (at, true));
     }
 
     /// A player's spawn point was set (a bed, an anchor, a command) or reset by a death (`cause`).
@@ -1133,9 +1152,12 @@ impl Places {
                         let mut done = format!("Teleported to {what}.");
                         let mut undo_rtp = None;
                         if let Some((chunk, d)) = rtp {
-                            undo_rtp =
-                                Some(self.data.rtp.insert(smp_store::uuid_string(p.uuid), now));
-                            self.changed = true;
+                            // A random start (a join, a respawn) costs no `/rtp` cooldown.
+                            if !p.welcome {
+                                undo_rtp =
+                                    Some(self.data.rtp.insert(smp_store::uuid_string(p.uuid), now));
+                                self.changed = true;
+                            }
                             // Held a little longer: the player's own view takes it over.
                             self.release.push((chunk, now + 10_000));
                             done = format!(
@@ -1145,10 +1167,20 @@ impl Places {
                                 to.z.floor()
                             );
                         }
-                        let undo = Undo {
-                            last: self.last.insert(p.uuid, now),
-                            back: self.back.insert(p.uuid, (p.from.clone(), false)),
-                            rtp: undo_rtp,
+                        // A random start is not the player's own teleport: `/back` stays where they
+                        // died (or was), and no teleport cooldown starts.
+                        let undo = if p.welcome {
+                            Undo {
+                                last: None,
+                                back: None,
+                                rtp: None,
+                            }
+                        } else {
+                            Undo {
+                                last: Some(self.last.insert(p.uuid, now)),
+                                back: Some(self.back.insert(p.uuid, (p.from.clone(), false))),
+                                rtp: undo_rtp,
+                            }
                         };
                         go.push(Teleport {
                             uuid: p.uuid,
@@ -1647,6 +1679,50 @@ mod tests {
             .command(&player(B, 0), &[body(B, 0.0)], 3_000, "rtp")
             .unwrap();
         assert!(matches!(&out[0], Out::Reply(_)), "{out:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_random_start_after_a_death_keeps_back_at_the_death_and_starts_no_cooldown() {
+        let d = dir();
+        let mut p = Places::open(&d, Config::default()).unwrap();
+        p.rng = 7;
+        // A's death is seen by the tick; B's only by the death hook, as B respawns before the next tick.
+        let a_dead = Body {
+            health: 0.0,
+            ..body(A, 100.0)
+        };
+        p.tick(&[a_dead, body(B, 0.0)], 0);
+        p.died(B, place(200.0));
+        p.respawned(A);
+        p.respawned(B);
+        // Both back at the world spawn, then sent to a random spot each.
+        let spawn = [body(A, 0.0), body(B, 0.0)];
+        p.tick(&spawn, 1_000);
+        p.rtp_screen(&mut |_| None);
+        for _ in 0..16 {
+            p.rtp_look(&mut |_, c| grass(c));
+        }
+        let (_, go) = p.tick(&spawn, 1_050);
+        assert_eq!(go.len(), 2, "both sent to a random spot: {go:?}");
+        let there: Vec<Body> = go
+            .iter()
+            .map(|t| Body {
+                at: t.to.clone(),
+                ..body(t.uuid, 0.0)
+            })
+            .collect();
+        for (who, died_at) in [(A, 100.0), (B, 200.0)] {
+            // No /rtp cooldown, and no teleport cooldown: /back starts at once, and goes to the death.
+            let out = p.command(&player(who, 0), &there, 1_100, "rtp").unwrap();
+            assert!(matches!(&out[0], Out::Reply(_)), "/rtp: {out:?}");
+            let out = p.command(&player(who, 0), &there, 1_100, "back").unwrap();
+            assert!(matches!(&out[0], Out::Reply(_)), "/back: {out:?}");
+            let (_, back) = p.tick(&there, 4_100);
+            assert_eq!(back.len(), 1);
+            assert_eq!(back[0].to, place(died_at));
+            assert_eq!(back[0].done, "Teleported to where you died.");
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 

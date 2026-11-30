@@ -160,6 +160,8 @@ type Left = (u128, String, Option<Place>, i64);
 static LEFT: Mutex<Vec<Left>> = Mutex::new(Vec::new());
 /// Spawn news for `Places`, from the hooks: a join, a respawn, or a spawn point set (the cause).
 static SPAWNS: Mutex<Vec<(u128, &'static str)>> = Mutex::new(Vec::new());
+/// Deaths from the game's death hook, with where each player died, for `/back` (`Places::died`).
+static DEATHS: Mutex<Vec<(u128, Place)>> = Mutex::new(Vec::new());
 /// What each `/rtp`'s reads cost the Overworld's tick, by player: reads,
 /// total and longest (µs), for the line logged when they land.
 static RTP_COST: Mutex<Vec<(u128, u32, u64, u64)>> = Mutex::new(Vec::new());
@@ -1304,10 +1306,28 @@ pub(crate) fn spawn_news(uuid: u128, kind: &'static str) {
     BUSY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Hands the spawn news to `Places`.
+/// A player died (`player_died`, before the game respawns them): where they died, for `/back`. Read here, as the
+/// once-a-second look at the players can miss a death the respawn ends first.
+pub(crate) fn player_died(game: &Game<'_>, uuid: u128) {
+    let Some(p) = game.player_info(uuid) else {
+        return;
+    };
+    let at = bodies(std::slice::from_ref(&p)).remove(0).at;
+    DEATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((uuid, at));
+    BUSY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Hands the deaths and the spawn news to `Places`, deaths first: a respawn follows its death.
 fn note_spawns(smp: &mut Smp) {
+    let deaths = std::mem::take(&mut *DEATHS.lock().unwrap_or_else(|e| e.into_inner()));
     let news = std::mem::take(&mut *SPAWNS.lock().unwrap_or_else(|e| e.into_inner()));
     if let Ok(p) = &mut smp.places {
+        for (uuid, at) in deaths {
+            p.died(uuid, at);
+        }
         for (uuid, kind) in news {
             match kind {
                 "join" => p.arrived(uuid),

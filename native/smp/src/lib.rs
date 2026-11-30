@@ -386,6 +386,11 @@ impl Hooks for Mod {
         glue::player_left(&mut Game::new(host), event.player, event.name);
     }
 
+    /// A player died: `/back` goes where they died, even when they respawn before the SMP's next look.
+    fn player_died(&self, host: &mut dyn ServerHost, event: &mut mod_api::PlayerDiedEvent<'_>) {
+        glue::player_died(&Game::new(host), event.player);
+    }
+
     /// A player respawned: a newcomer or a player with no spawn point starts at a random spot.
     fn player_respawned(
         &self,
