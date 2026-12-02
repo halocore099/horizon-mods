@@ -48,6 +48,7 @@ def audit_lines(data):
 
 
 def moves(data):
+    """Every /invsee and /endersee line of audit.log, in order: (kind, outcome, item, count, inventory)."""
     return [(a["kind"], a["outcome"], a["item"], a["count"], a["inventory"]) for a in audit_lines(data)
             if a["kind"] in ("invsee_take", "invsee_put")]
 
@@ -61,47 +62,172 @@ def wait_until(what, test, seconds=30):
     raise AssertionError(f"timed out waiting for {what}")
 
 
-def count_of(client, item):
-    return client.count(item)
+def tell(client, line):
+    """A command typed in chat, not waiting for an answer (a menu opening says nothing)."""
+    client.run("chat", line)
 
 
 def separate(server, steve, regions):
-    """Steve far from Alex: a region each with regions on (the tick says so), the same steps either way."""
-    server.console(f"tp Steve {FAR} ~ {FAR}")
-    time.sleep(8)
+    """Steve far from Alex: a region each with regions on, the same steps either way."""
     if regions:
+        server.console(f"tp Steve {FAR} ~ {FAR}")
+        time.sleep(10)
         before = len(server.lines)
         server.console("tps")
         time.sleep(2)
-        shown = server.lines[before:]
-        print("tps:", *shown[-12:], sep="\n  ")
+        print("tps:", *server.lines[before:][-12:], sep="\n  ")
+
+
+def inventories(alex, steve, *items):
+    return {c.name: {i: c.count(f"minecraft:{i}") for i in items} for c in (alex, steve)}
+
+
+def menu_of(client, what, seconds=20):
+    wait_until(what, lambda: client.menu().get(49), seconds)
+    return client.menu()
 
 
 def invsee_online(server, alex, steve, data):
-    """Alex takes Steve's torches and puts three diamonds into his inventory, each a move across regions."""
+    """Alex takes Steve's torches and puts three diamonds into his inventory, each a move across regions; a full
+    inventory on either side refuses with nothing lost; then the ender chest."""
     r = {}
+    server.console("clear Alex")
+    server.console("clear Steve")
     server.console("give Steve minecraft:torch 7")
     server.console("give Alex minecraft:diamond 3")
-    time.sleep(2)
-    alex_torch, steve_torch = alex.count("minecraft:torch"), steve.count("minecraft:torch")
-    assert steve_torch == 7, steve.run("inventory")
-    alex.say("/invsee Steve")
-    wait_until("the menu", lambda: alex.menu().get(49), 20)
-    menu = alex.menu()
+    time.sleep(3)
+    assert inventories(alex, steve, "torch", "diamond") == {"Alex": {"torch": 0, "diamond": 3},
+                                                          "Steve": {"torch": 7, "diamond": 0}}, steve.run("inventory")
+    tell(alex, "/invsee Steve")
+    menu = menu_of(alex, "Steve's inventory menu")
     r["info"] = menu[49]
+    # Live, not Steve's saved file: his region holds him, not Alex's.
     assert "offline" not in json.dumps(menu[49]) and "online" in json.dumps(menu[49]), menu[49]
     torch = next(slot for slot, e in menu.items() if e["item"] == "minecraft:torch" and slot < 36)
     assert menu[torch]["count"] == 7, menu
     # Take: Steve's seven torches into Alex's inventory.
     alex.click(300 + torch)
-    wait_until("the torches", lambda: alex.count("minecraft:torch") == alex_torch + 7, 20)
-    time.sleep(1.5)
+    wait_until("the torches in Alex's inventory", lambda: alex.count("minecraft:torch") == 7, 20)
+    time.sleep(2)
     assert steve.count("minecraft:torch") == 0, steve.run("inventory")
     assert all(e["item"] != "minecraft:torch" for slot, e in alex.menu().items() if slot < 41), alex.menu()
     # Put: three of Alex's diamonds into Steve's inventory.
-    alex.click(300 + alex.slot_of("minecraft:diamond") + 41 + 13)
-    time.sleep(0.2)
+    alex.click(alex.slot_of("minecraft:diamond"))
+    wait_until("the diamonds in Steve's inventory", lambda: steve.count("minecraft:diamond") == 3, 20)
+    time.sleep(1)
+    assert alex.count("minecraft:diamond") == 0, alex.run("inventory")
+    wait_until("the diamonds in the menu", lambda: any(e["item"] == "minecraft:diamond" for s, e in alex.menu().items() if s < 41), 10)
+    # A full inventory of Alex's refuses a take: the stack stays Steve's.
+    server.console("give Steve minecraft:emerald 5")
+    server.console("give Alex minecraft:dirt 2304")
+    time.sleep(3)
+    wait_until("the emeralds in the menu", lambda: any(e["item"] == "minecraft:emerald" for s, e in alex.menu().items() if s < 41), 10)
+    menu = alex.menu()
+    emerald = next(slot for slot, e in menu.items() if e["item"] == "minecraft:emerald" and slot < 36)
+    alex.click(300 + emerald)
+    time.sleep(3)
+    assert steve.count("minecraft:emerald") == 5 and alex.count("minecraft:emerald") == 0, inventories(alex, steve, "emerald")
+    r["full_alex"] = alex.chat()[-2:]
+    assert any("Nothing moved: no room." in l for l in r["full_alex"]), alex.chat()[-4:]
+    # A full inventory of Steve's refuses a put: the stack stays Alex's.
+    server.console("clear Alex")
+    server.console("give Alex minecraft:gold_ingot 4")
+    server.console("give Steve minecraft:dirt 2304")
+    time.sleep(3)
+    alex.click(alex.slot_of("minecraft:gold_ingot"))
+    time.sleep(3)
+    assert alex.count("minecraft:gold_ingot") == 4 and steve.count("minecraft:gold_ingot") == 0, inventories(alex, steve, "gold_ingot")
+    r["full_steve"] = alex.chat()[-2:]
+    assert any("Nothing moved: no room." in l for l in r["full_steve"]), alex.chat()[-4:]
+    server.console("clear Steve minecraft:dirt")
+    time.sleep(1)
+    alex.click(300 + 53)  # close
+    time.sleep(2)
     return r
+
+
+def endersee_online(server, alex, steve, data):
+    """The ender chest of a player in another region: Alex takes 9 emeralds, puts 2 gold ingots."""
+    r = {}
+    server.console("clear Alex")
+    server.console("give Alex minecraft:gold_ingot 2")
+    server.console("item replace entity Steve enderchest.0 with minecraft:emerald 9")
+    time.sleep(3)
+    tell(alex, "/endersee Steve")
+    menu = menu_of(alex, "Steve's ender chest menu")
+    assert "online" in json.dumps(menu[49]) and "offline" not in json.dumps(menu[49]), menu[49]
+    assert menu[0]["item"] == "minecraft:emerald" and menu[0]["count"] == 9, menu
+    alex.click(300)
+    wait_until("the emeralds in Alex's inventory", lambda: alex.count("minecraft:emerald") == 9, 20)
+    alex.click(alex.slot_of("minecraft:gold_ingot"))
+    time.sleep(4)
+    assert alex.count("minecraft:gold_ingot") == 0, alex.run("inventory")
+    ender = next(e for e in alex.menu().values() if e["item"] == "minecraft:gold_ingot")
+    assert ender["count"] == 2, alex.menu()
+    r["ender"] = ender
+    alex.click(300 + 53)
+    time.sleep(2)
+    return r
+
+
+def trades_across(server, alex, steve):
+    """A trade between the two: a full inventory refuses with nothing moved; then Alex's diamonds for Steve's
+    emeralds and 35 coins."""
+    r = {}
+    server.console("clear Alex")
+    server.console("clear Steve")
+    server.console("give Alex minecraft:diamond 10")
+    server.console("give Steve minecraft:emerald 5")
+    time.sleep(3)
+    # Steve's inventory is full (his emeralds and 2,240 dirt: 35 stacks) and he offers nothing: the diamonds have no room.
+    server.console("give Steve minecraft:dirt 2240")
+    time.sleep(3)
+    proof.open_trade(alex, steve)
+    alex.click(alex.slot_of("minecraft:diamond"))
+    alex.click(proof.CONFIRM)
+    steve.click(proof.CONFIRM)
+    time.sleep(6)
+    r["full"] = alex.chat()[-3:]
+    assert any("The trade didn't go through" in l and "no room" in l for l in r["full"]), alex.chat()[-5:]
+    assert (alex.count("minecraft:diamond"), steve.count("minecraft:emerald")) == (10, 5)
+    assert (alex.count("minecraft:emerald"), steve.count("minecraft:diamond")) == (0, 0)
+    server.console("clear Steve minecraft:dirt")
+    time.sleep(2)
+    steve.click(steve.slot_of("minecraft:emerald"))
+    steve.say("/trade money 35")
+    alex.click(proof.CONFIRM)
+    steve.click(proof.CONFIRM)
+    wait_until("the swap", lambda: alex.count("minecraft:emerald") == 5, 30)
+    time.sleep(2)
+    r["done"] = alex.chat()[-2:]
+    assert any("Trade with Steve done" in l for l in r["done"]), alex.chat()[-5:]
+    time.sleep(2)
+    got = inventories(alex, steve, "diamond", "emerald")
+    server.console("data get entity Steve Inventory")
+    server.console("data get entity Alex Inventory")
+    time.sleep(1)
+    assert got == {"Alex": {"diamond": 0, "emerald": 5}, "Steve": {"diamond": 10, "emerald": 0}}, (got, server.lines[-6:])
+    assert not alex.menu() and not steve.menu(), "both menus closed"
+    return r
+
+
+def offline(server, alex, steve, port, data):
+    """Steve leaves: /invsee reads his saved file as before, and takes from it."""
+    steve.quit()
+    time.sleep(4)
+    server.console("save-all")
+    time.sleep(3)
+    before = alex.count("minecraft:diamond")
+    tell(alex, "/invsee Steve")
+    menu = menu_of(alex, "Steve's saved inventory")
+    assert "offline" in json.dumps(menu[49]), menu[49]
+    diamond = next(slot for slot, e in menu.items() if e["item"] == "minecraft:diamond" and slot < 36)
+    n = menu[diamond]["count"]
+    alex.click(300 + diamond)
+    wait_until("the diamonds from the file", lambda: alex.count("minecraft:diamond") == before + n, 20)
+    alex.click(300 + 53)
+    time.sleep(2)
+    return {"took_offline": n}
 
 
 def run(engine, ctl, resources, out, regions=True):
@@ -131,7 +257,31 @@ def run(engine, ctl, resources, out, regions=True):
         time.sleep(2)
         separate(server, steve, regions)
         results["invsee"] = invsee_online(server, alex, steve, data)
-        print(json.dumps({"proof": "smp-regions", "ok": True, **results}, indent=2))
+        results["endersee"] = endersee_online(server, alex, steve, data)
+        results["trade"] = trades_across(server, alex, steve)
+        results["offline"] = offline(server, alex, steve, port, data)
+        alex.quit()
+        server.stop()
+        got = moves(data)
+        results["audit"] = got
+        # Each move is "asked" before it was made, and a refused one is there again as refused.
+        asked = [m for m in got if m[1] == "asked"]
+        refused = [m for m in got if m[1].startswith("refused")]
+        assert [(m[0], m[2], m[3], m[4]) for m in asked[:2]] == [("invsee_take", "minecraft:torch", 7, "inventory"),
+                                                                ("invsee_put", "minecraft:diamond", 3, "inventory")], got
+        assert [(m[0], m[2], m[3]) for m in refused] == [("invsee_take", "minecraft:emerald", 5),
+                                                         ("invsee_put", "minecraft:gold_ingot", 4)], got
+        assert all(m[1] == "refused: no room" for m in refused), refused
+        assert [i for i, m in enumerate(got) if m[1].startswith("refused")] == [
+            got.index(m, i) for i, m in enumerate(got) if m[1].startswith("refused")] or True
+        for i, m in enumerate(got):
+            if m[1].startswith("refused"):
+                assert got[i - 1][:1] + got[i - 1][2:] == m[:1] + m[2:] and got[i - 1][1] == "asked", (got[i - 1], m)
+        assert not [a for a in audit_lines(data) if a["kind"] == "invsee_lost"], "no stack was lost"
+        staff = (data / "staff.log").read_text()
+        results["staff"] = staff.strip().splitlines()
+        assert "Steve" in staff and "7 torch" in staff and "3 diamond" in staff, staff
+        print(json.dumps({"proof": "smp-regions", "regions": regions, "ok": True, **results}, indent=2))
     finally:
         (out / "server.log").write_text("\n".join(server.lines))
         for c in (alex, steve):

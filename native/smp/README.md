@@ -409,6 +409,8 @@ tickets and protection hooks. The rules use the same world-side `horizon-smp/` d
 | `src/nbt_codec.rs` | Network NBT, for the auction house's stacks in `economy.json` (the same bytes as before) |
 | `proof.py` | A dedicated server built with the mod and two real clients, on fresh temporary data |
 | `proof_casino.py` | The casino's proof (`SMP_PROOF=casino`): both clients play every game through the menus |
+| `proof_regions.py` | `/invsee`, `/endersee` and `/trade` between two players in different regions, with `[regions] enabled` on and off |
+| `src/far.rs` | Work for a player another region holds: `Game::at` runs it in their region's game (an entity task) |
 
 ## Build and prove
 
@@ -421,6 +423,25 @@ horizon-launcher native-build . --instance "SMP" --trust-native-code
 
 `proof.py` and `proof_casino.py` drive a game built with the mod and two clients using `horizon-ctl`. They exercise
 a dedicated server with fresh temporary worlds.
+
+## With regions on
+
+With `[regions] enabled = true` (docs/hosting.md, "What changes with regions on") each region ticks on its own thread,
+and a hook runs in the game that holds its player. What the mod reads of another region's player (name, place, health)
+and what it sends them (chat, action bar, Tab list, sidebar, nickname) works from every game. What is theirs (inventory,
+menus, sleep count) is done in their region through `schedule_entity_task` (`src/far.rs`):
+
+- `/invsee` and `/endersee`: the operator's menu opens and refreshes in the operator's region; the target is read in
+  theirs. A move between regions is a take where the stack is and a give where it goes, and a give back when the
+  second is refused, so the stack is never in two inventories. A move is in `audit.log` as `asked` before it is made
+  and again as `refused: ...` when it is not. A stack that could not go back is `invsee_lost` there.
+- `/trade`: each menu opens and refreshes in its player's region, each offer is checked there, and a swap between
+  regions is take, take, give, give with give-backs (`trade_lost` in `audit.log` for a stack nothing could take back).
+- Open `/shop`, `/market`, `/ah` and casino menus of players in other regions are updated and closed there; the ping
+  sound, the sleep count and the charts a player carries are done where they are.
+
+Saving and money are the mod's own files and the global tick, as before. A mod built for this needs an engine with
+`schedule_entity_task`, `server_take_inventory_stack` and `server_give_inventory_stack`.
 
 ## The official server's engine
 

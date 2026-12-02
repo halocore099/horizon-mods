@@ -38,7 +38,7 @@ use std::{path::PathBuf, sync::Mutex};
 
 /// The mod's id, name and version.
 pub const NAME: &str = "SMP";
-pub const VERSION: &str = "0.36.1";
+pub const VERSION: &str = "0.37.0";
 
 /// `config.json` in `world/horizon-smp/`, written with its defaults the
 /// first time, and again with the keys a newer version adds (values kept).
@@ -1580,6 +1580,11 @@ fn trade_window(game: &mut Game<'_>, uuid: u128, window: Option<i32>) {
 /// Every few ticks while a player's trade menu is open, in the game that holds the player: the offer against their
 /// inventory now. A stack that changed (used, dropped, grown by a pickup) leaves the offer.
 fn trade_check(game: &mut Game<'_>, uuid: u128) {
+    // A swap on its way has the offers out of the inventories: they are not changed, they are in flight.
+    if settling(uuid) {
+        game.later(uuid, TRADE_CHECK, move |game| trade_check(game, uuid));
+        return;
+    }
     let Some(dir) = game.native_world_dir() else {
         return;
     };
