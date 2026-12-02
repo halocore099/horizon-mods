@@ -9,6 +9,7 @@ pub(crate) use util::now_ms;
 mod casino_glue;
 mod claims_glue;
 mod command_line;
+pub mod far;
 mod glue;
 mod invsee_glue;
 pub mod nbt_codec;
@@ -123,10 +124,6 @@ impl Hooks for Mod {
             glue::tick(&mut game);
         }
         {
-            let _span = spans::guard("smp_invsee");
-            invsee_glue::tick(&mut game);
-        }
-        {
             let _span = spans::guard("smp_ping");
             ping_glue::tick(&mut game);
         }
@@ -139,6 +136,18 @@ impl Hooks for Mod {
         glue::level_ticked(&mut Game::new(host), overworld);
     }
 
+    /// A task this mod scheduled for a player is due, in the game that holds them (with regions on, their region's:
+    /// `far.rs`).
+    fn scheduled_task(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::ScheduledTaskEvent<'_>,
+    ) {
+        if event.owner == far::OWNER {
+            far::due(host, event.token);
+        }
+    }
+
     /// The world closing: the SMP writes its files and lets its state go.
     fn world_lifecycle(
         &self,
@@ -149,6 +158,7 @@ impl Hooks for Mod {
             event.phase,
             WorldPhase::WorldCloseFinal | WorldPhase::WorldCloseFailed
         ) {
+            far::clear();
             glue::closed();
         }
     }

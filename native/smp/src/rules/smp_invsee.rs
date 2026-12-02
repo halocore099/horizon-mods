@@ -98,6 +98,25 @@ pub struct Move {
     pub count: u32,
 }
 
+/// A move a click asks for: what the audit log records, and where the stack comes from and goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MovePlan<S> {
+    pub m: Move,
+    /// The player, inventory and slot the stack leaves, still exactly `expected`.
+    pub from: (u128, Kind, usize),
+    pub to: (u128, Kind),
+    pub expected: S,
+}
+
+/// What a click on the menu asks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Click<S> {
+    Nothing,
+    /// The close button.
+    Close,
+    Move(MovePlan<S>),
+}
+
 /// The menu slot of each inventory slot. Player: the main inventory in the
 /// first three rows, the hotbar in the fourth (as the player sees it), the
 /// armour head to feet then the off hand in the fifth.
@@ -251,6 +270,63 @@ impl<S: Stack> Invsee<S> {
         changed
     }
 
+    /// What a click on the menu's slot `menu` asks: the stack shown there into the operator's inventory, the
+    /// close button, or nothing. Nothing is changed: the glue logs the move, makes it (here or, with regions on,
+    /// across them) and records it with [`Self::moved`].
+    pub fn plan_menu(&self, op: u128, menu: usize) -> Click<S> {
+        let Some(v) = self.views.get(&op) else {
+            return Click::Nothing;
+        };
+        if menu == CLOSE {
+            return Click::Close;
+        }
+        let Some(slot) = inventory_slot(v.kind, menu) else {
+            return Click::Nothing;
+        };
+        let Some(stack) = v.shown.get(slot).cloned().flatten() else {
+            return Click::Nothing;
+        };
+        Click::Move(MovePlan {
+            m: Move {
+                op,
+                target: v.target,
+                kind: v.kind,
+                take: true,
+                item: stack.id(),
+                count: stack.count(),
+            },
+            from: (v.target, v.kind, slot),
+            to: (op, Kind::Player),
+            expected: stack,
+        })
+    }
+
+    /// What a click on the operator's own stack `stack` in inventory slot `slot` (0..36) asks: into the player's
+    /// inventory.
+    pub fn plan_own(&self, op: u128, slot: usize, stack: &S) -> Option<MovePlan<S>> {
+        let v = self.views.get(&op)?;
+        Some(MovePlan {
+            m: Move {
+                op,
+                target: v.target,
+                kind: v.kind,
+                take: false,
+                item: stack.id(),
+                count: stack.count(),
+            },
+            from: (op, Kind::Player, slot),
+            to: (v.target, v.kind),
+            expected: stack.clone(),
+        })
+    }
+
+    /// A move the game made: for the staff's summary when the menu closes.
+    pub fn moved(&mut self, op: u128, m: &Move) {
+        if let Some(v) = self.views.get_mut(&op) {
+            v.moved.push((m.take, m.item.clone(), m.count));
+        }
+    }
+
     /// A click on the menu's slot `menu`: the stack shown there into the
     /// operator's inventory. Ok(None): nothing to do; Ok(Some(close)) when
     /// the close button. `log` records the move first (the audit log); a
@@ -262,29 +338,12 @@ impl<S: Stack> Invsee<S> {
         world: &mut dyn World<S>,
         log: &mut dyn FnMut(&Move) -> Result<(), String>,
     ) -> Result<Option<bool>, String> {
-        let Some(v) = self.views.get(&op) else {
-            return Ok(None);
+        let plan = match self.plan_menu(op, menu) {
+            Click::Nothing => return Ok(None),
+            Click::Close => return Ok(Some(true)),
+            Click::Move(plan) => plan,
         };
-        if menu == CLOSE {
-            return Ok(Some(true));
-        }
-        let Some(slot) = inventory_slot(v.kind, menu) else {
-            return Ok(None);
-        };
-        let Some(stack) = v.shown.get(slot).cloned().flatten() else {
-            return Ok(None);
-        };
-        let m = Move {
-            op,
-            target: v.target,
-            kind: v.kind,
-            take: true,
-            item: stack.id(),
-            count: stack.count(),
-        };
-        let r = self.apply(op, &m, world, log, |w| {
-            w.move_stack((m.target, m.kind, slot), &stack, (op, Kind::Player))
-        });
+        let r = self.apply(op, &plan, world, log);
         self.refresh(op, world);
         r.map(|_| Some(false))
     }
@@ -299,20 +358,10 @@ impl<S: Stack> Invsee<S> {
         world: &mut dyn World<S>,
         log: &mut dyn FnMut(&Move) -> Result<(), String>,
     ) -> Result<(), String> {
-        let Some(v) = self.views.get(&op) else {
+        let Some(plan) = self.plan_own(op, slot, stack) else {
             return Ok(());
         };
-        let m = Move {
-            op,
-            target: v.target,
-            kind: v.kind,
-            take: false,
-            item: stack.id(),
-            count: stack.count(),
-        };
-        let r = self.apply(op, &m, world, log, |w| {
-            w.move_stack((op, Kind::Player, slot), stack, (m.target, m.kind))
-        });
+        let r = self.apply(op, &plan, world, log);
         self.refresh(op, world);
         r
     }
@@ -320,16 +369,13 @@ impl<S: Stack> Invsee<S> {
     fn apply(
         &mut self,
         op: u128,
-        m: &Move,
+        plan: &MovePlan<S>,
         world: &mut dyn World<S>,
         log: &mut dyn FnMut(&Move) -> Result<(), String>,
-        go: impl FnOnce(&mut dyn World<S>) -> Result<(), String>,
     ) -> Result<(), String> {
-        log(m)?;
-        go(world)?;
-        if let Some(v) = self.views.get_mut(&op) {
-            v.moved.push((m.take, m.item.clone(), m.count));
-        }
+        log(&plan.m)?;
+        world.move_stack(plan.from, &plan.expected, plan.to)?;
+        self.moved(op, &plan.m);
         Ok(())
     }
 

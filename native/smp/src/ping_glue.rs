@@ -127,9 +127,13 @@ pub(crate) fn tick(game: &mut Game<'_>) {
         if let Some(p) = players.iter().find(|p| p.uuid == uuid) {
             // At most one line each 3 s per player: the log shows pings work.
             log::info!("[smp] ping: {} by {}", p.name, name(sender));
-            if let Some(target) = game.player_ref(uuid) {
-                let _ = target.play_sound(game.h, smp_ping::SOUND, SoundSource::Players, 1.0, 1.0);
-            }
+            // The ding is played where the player is: their region's game, with regions on.
+            game.at(uuid, move |there| {
+                if let Some(target) = there.player_ref(uuid) {
+                    let _ =
+                        target.play_sound(there.h, smp_ping::SOUND, SoundSource::Players, 1.0, 1.0);
+                }
+            });
         }
     }
 }
