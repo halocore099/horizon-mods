@@ -377,6 +377,20 @@ impl Hooks for Mod {
         glue::spawn_news(event.player, "join");
     }
 
+    /// A player who joined is about to be placed: a newcomer is placed at a random spot, not at the world spawn.
+    fn player_spawn_location(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::PlayerSpawnLocationEvent<'_>,
+    ) {
+        glue::place_join(
+            &mut Game::new(host),
+            event.player,
+            event.level,
+            event.position,
+        );
+    }
+
     /// A player left: where they stood is kept for the operators' `/smpadmin lastpos`.
     fn player_logged_out(
         &self,

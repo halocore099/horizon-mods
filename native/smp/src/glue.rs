@@ -753,23 +753,7 @@ pub(crate) fn level_ticked(game: &mut Game<'_>, overworld: bool) {
     let game = &*game;
     // The columns an `/rtp` drew are asked about first, from the generator: no chunk is loaded for them, and
     // only the dry land's chunks are held.
-    places.rtp_screen(&mut |columns| {
-        let seen = game
-            .h
-            .terrain_surface(smp_places::OVERWORLD, columns)
-            .ok()?;
-        Some(
-            seen.into_iter()
-                .map(|c| {
-                    c.map(|c| smp_places::Terrain {
-                        block: c.block,
-                        water: c.water,
-                        biome: c.biome,
-                    })
-                })
-                .collect(),
-        )
-    });
+    places.rtp_screen(&mut |columns| terrain_of(game, columns));
     let mut cost = RTP_COST.lock().unwrap_or_else(|e| e.into_inner());
     places.rtp_look(&mut |uuid, (cx, cz)| {
         let started = std::time::Instant::now();
@@ -781,7 +765,60 @@ pub(crate) fn level_ticked(game: &mut Game<'_>, overworld: bool) {
         }
         ground
     });
+    places.settle_look(crate::now_ms(), &mut |uuid, chunk| {
+        read_chunk(game, claims, uuid, chunk)
+    });
     RTP.store(places.rtp_searching(), Relaxed);
+}
+
+/// What the generator makes at `columns` of the Overworld, None when the game cannot say.
+fn terrain_of(game: &Game<'_>, columns: &[(i32, i32)]) -> Option<Vec<Option<smp_places::Terrain>>> {
+    let seen = game
+        .h
+        .terrain_surface(smp_places::OVERWORLD, columns)
+        .ok()?;
+    Some(
+        seen.into_iter()
+            .map(|c| {
+                c.map(|c| smp_places::Terrain {
+                    height: c.height,
+                    block: c.block,
+                    water: c.water,
+                    biome: c.biome,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// A player who joined is about to be placed (`player_spawn_location`): a newcomer starts at a random spot, so
+/// the game puts them there and they never appear at the world spawn. Nothing changes when the terrain cannot be
+/// asked: the teleport after the join does it (`spawn_news`).
+pub(crate) fn place_join(
+    game: &mut Game<'_>,
+    uuid: u128,
+    level: &mut mod_api::LevelDimension,
+    position: &mut [f64; 3],
+) {
+    let Some(dir) = game.native_world_dir() else {
+        return;
+    };
+    let mut guard = state(dir.join(smp_store::DIR));
+    let Some(smp) = guard.as_mut() else {
+        return;
+    };
+    let Ok(places) = &mut smp.places else {
+        return;
+    };
+    places.border = world_border(game);
+    let game = &*game;
+    let now = crate::now_ms();
+    if let Some(spot) = places.join_spot(uuid, now, &mut |columns| terrain_of(game, columns)) {
+        *level = mod_api::LevelDimension::Overworld;
+        *position = [spot.x, spot.y, spot.z];
+    }
+    RTP.store(places.rtp_searching(), std::sync::atomic::Ordering::Relaxed);
+    BUSY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Chunk `(cx, cz)` of the Overworld as `/rtp` reads it, None while it isn't
