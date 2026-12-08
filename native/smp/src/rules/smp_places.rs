@@ -267,6 +267,8 @@ pub struct Places {
     welcome_queue: Vec<u128>,
     /// Newcomers placed at their random start by the game's join hook, whose chunk is not checked yet.
     settling: Vec<Settle>,
+    /// Newcomers the join hook placed whose join has not completed (`arrived`): not marked until it does.
+    placed: HashSet<u128>,
     /// Time played changed: written once a minute.
     played_at: Option<i64>,
     pub pending: Vec<Pending>,
@@ -401,6 +403,7 @@ impl Places {
             changed: false,
             welcome_queue: Vec::new(),
             settling: Vec::new(),
+            placed: HashSet::new(),
             played_at: None,
             pending: Vec::new(),
             requests: Vec::new(),
@@ -604,23 +607,36 @@ impl Places {
         Vec::new()
     }
 
-    /// Whether a joining player is a newcomer (never played here, no spawn point) who starts at a random spot.
-    /// Said once: the player is marked, so the join's own news (`arrived`) does not start them a second time.
-    fn newcomer(&mut self, uuid: u128) -> bool {
+    /// Whether a joining player is a newcomer: never played here, no spawn point, not yet given a random start.
+    fn is_newcomer(&self, uuid: u128) -> bool {
         let key = smp_store::uuid_string(uuid);
-        let new = !self.data.played.contains_key(&key)
+        !self.data.played.contains_key(&key)
             && !self.data.spawn_set.contains(&key)
-            && !self.data.wild_start.contains(&key);
-        if new && self.data.wild_start.insert(key) {
-            self.changed = true;
+            && !self.data.wild_start.contains(&key)
+    }
+
+    /// A newcomer who is given their random start now, said once: the player is marked, so the join's own news
+    /// (`arrived`) does not start them a second time.
+    fn newcomer(&mut self, uuid: u128) -> bool {
+        if self.is_newcomer(uuid) {
+            self.mark_started(uuid);
             return true;
         }
         false
     }
 
-    /// A player joined: a newcomer is to start at a random spot (unless the join hook placed them there).
+    fn mark_started(&mut self, uuid: u128) {
+        if self.data.wild_start.insert(smp_store::uuid_string(uuid)) {
+            self.changed = true;
+        }
+    }
+
+    /// A player joined: a newcomer is to start at a random spot. One the join hook placed is only marked now,
+    /// once the join has completed: a join that fails after the hook leaves them a newcomer.
     pub fn arrived(&mut self, uuid: u128) {
-        if self.newcomer(uuid) {
+        if self.placed.remove(&uuid) {
+            self.mark_started(uuid);
+        } else if self.newcomer(uuid) {
             self.welcome_queue.push(uuid);
         }
     }
@@ -634,9 +650,11 @@ impl Places {
     where
         F: FnMut(&[(i32, i32)]) -> Option<Vec<Option<Terrain>>>,
     {
-        if !self.newcomer(uuid) {
+        if !self.is_newcomer(uuid) {
             return None;
         }
+        self.settling.retain(|s| s.uuid != uuid);
+        self.placed.remove(&uuid);
         let centre = match &self.data.spawn {
             Some(s) if s.dimension == OVERWORLD => (s.x, s.z),
             _ => (0.0, 0.0),
@@ -653,21 +671,23 @@ impl Places {
                 })
             })
         });
-        match &spot {
-            Some(s) => self.settling.push(Settle {
+        // No spot: the teleport after the join does it (`arrived` queues it).
+        if let Some(s) = &spot {
+            self.placed.insert(uuid);
+            self.settling.push(Settle {
                 uuid,
                 spot: s.clone(),
                 until: now + self.config.rtp_search_seconds.max(0) * 1000,
-            }),
-            // Asked for once: the teleport after the join does it.
-            None => self.welcome_queue.push(uuid),
+            });
         }
         spot
     }
 
     /// Reads the chunk of each newcomer the join hook placed: where trees, lava or a cactus spoiled the spot, a
     /// regular random start follows (a teleport that touches neither `/back` nor the cooldowns). A chunk that
-    /// is not loaded is waited for, but not for ever.
+    /// is not loaded is waited for, but not for ever. The ground is read from the heightmap (the first block
+    /// above the highest that stops motion, as the generator's `height` is), and sound when the placed player
+    /// stands on it or falls at most one block to it; a tree, a higher ground than promised, is not.
     pub fn settle_look(
         &mut self,
         now: i64,
@@ -691,7 +711,7 @@ impl Places {
                         .is_some_and(|n| if room { room_ok(n) } else { ground_ok(n) })
                 };
                 (cx, cz) == (x, z)
-                    && f64::from(y) == s.spot.y
+                    && (0.0..=1.0).contains(&(s.spot.y - f64::from(y)))
                     && ok(g, false)
                     && ok(f, true)
                     && ok(h, true)
@@ -1884,6 +1904,41 @@ mod tests {
         }
         let (_, go) = p.tick(&there, 12_050);
         assert_eq!(go.len(), 1, "sent to a sound spot: {go:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_newcomer_whose_join_failed_is_placed_again_and_ground_a_block_lower_is_sound() {
+        let d = dir();
+        let mut p = Places::open(&d, Config::default()).unwrap();
+        p.rng = 7;
+        // The join fails after the hook (no `arrived`): the player is still a newcomer and is placed again.
+        let first = p.join_spot(A, 0, &mut |c| terrain_by_chunk(c)).unwrap();
+        let again = p.join_spot(A, 1_000, &mut |c| terrain_by_chunk(c));
+        assert!(again.is_some(), "still a newcomer");
+        p.arrived(A);
+        assert_eq!(p.join_spot(A, 2_000, &mut |c| terrain_by_chunk(c)), None);
+        assert!(
+            !p.welcome_queue.contains(&A),
+            "placed, so not sent: {first:?}"
+        );
+        // The loaded ground one block under the promised height is fine; one above it (a log) is not.
+        let lower = |c| {
+            let mut g = grass(c).unwrap();
+            g.columns.iter_mut().for_each(|col| col.2 = 64);
+            Some(g)
+        };
+        let higher = |c| {
+            let mut g = grass(c).unwrap();
+            g.columns.iter_mut().for_each(|col| col.2 = 66);
+            Some(g)
+        };
+        p.join_spot(B, 3_000, &mut |c| terrain_by_chunk(c)).unwrap();
+        p.settle_look(4_000, &mut |_, c| lower(c));
+        assert!(!p.welcome_queue.contains(&B));
+        p.join_spot(3, 5_000, &mut |c| terrain_by_chunk(c)).unwrap();
+        p.settle_look(6_000, &mut |_, c| higher(c));
+        assert!(p.welcome_queue.contains(&3));
         let _ = std::fs::remove_dir_all(d);
     }
 
