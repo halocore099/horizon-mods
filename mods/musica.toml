@@ -1,0 +1,19 @@
+id = "musica"
+kind = "mod"
+name = "Show the Lyrics Horizon"
+summary = "Listen to your own songs inside Minecraft with synced lyrics that move to the beat. Add your music with the Mi Música pack, open the menu with J, and pick the s"
+description = "Listen to your own songs inside Minecraft with synced lyrics that move to the beat. Add your music with the Mi Música pack, open the menu with J, and pick the s"
+authors = ["redere1234"]
+owners = ["redere1234"]
+owner_ids = [50257986]
+license = "MIT"
+source = "https://github.com/redere1234/show-the-lyrics-horizon"
+icon = "icons/musica.png"
+categories = ["social", "utility"]
+
+[[versions]]
+version = "1.14.3"
+published = "2026-12-10"
+game = "26.3"
+file = "musica-1.14.3.hmod"
+sha256 = "19d3b34242b7f50f8325540902bbc888aed6d2652999b0552cf355bcbd5ee256"
