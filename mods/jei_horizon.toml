@@ -1,0 +1,37 @@
+id = "jei_horizon"
+kind = "mod"
+name = "Just Enough Items ( JEI )"
+summary = "JEI port for Horizon: browse items, view recipes (R) and uses (U), search by @modid, bookmark, and transfer ingredients."
+description = '''
+### What It Does
+A Rust/WASM port of **Just Enough Items (JEI)** for Horizon (`v1.0.6`). Browse vanilla, mod, and data pack items, check crafting/smelting/smithing recipes (`R`) and uses (`U`), filter mods with `@modid`, bookmark items, toggle cheat mode, and transfer recipes (`+`) with `3x3` and missing-ingredient checks. *(Mod compatibility varies by how mods register items and recipes.)*
+
+**Not yet implemented:** Brewing stand, fuel sources, anvil recipes, grid layout customization, and ingredient highlighting.
+
+### How to Use
+- Open your inventory to view the JEI sidebar.
+- Hover an item and press `R` for recipes or `U` for uses. And   'A'   to favourite
+- Type `@modid` in search to filter by mod, or click `+` to move ingredients into a crafting grid.
+
+### What It Needs
+- Horizon (`v1.2.109` launcher / Dec 6 nightly or compatible build) and `jei_horizon.hmod` placed in `%APPDATA%\horizon\horizon-mods\`.'''
+authors = ["TameemZ"]
+owners = ["Tameem-Zargar"]
+owner_ids = [188186828]
+license = "MIT"
+source = "https://github.com/Tameem-Zargar/JEI-Horizon"
+icon = "icons/jei_horizon.png"
+categories = ["utility", "game-mechanics", "library"]
+tags = ["jei", "recipes", "utility", "search", "bookmarks"]
+screenshots = ["screenshots/jei_horizon/1.png", "screenshots/jei_horizon/2.png", "screenshots/jei_horizon/3.png", "screenshots/jei_horizon/4.png"]
+
+[[versions]]
+version = "1.0.6"
+published = "2026-12-11"
+game = "26.3"
+file = "jei_horizon-1.0.6.hmod"
+sha256 = "3b5081a16eac138fa036d3655dce72bee5e0399bb119b10bc8fa2f305c63a203"
+changelog = """
+- First public release of Just Enough Items (JEI) for Horizon (`v1.0.6`).
+- Added item browser, recipe (`R`) and use (`U`) lookups, `@modid` search, bookmarks, cheat mode, and recipe transfer (`+`) with `3x3` and ingredient checks.
+- Brewing, fuel sources, anvil recipes, grid layout customization, and ingredient highlighting are planned for future updates."""
